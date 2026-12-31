@@ -115,6 +115,23 @@ class TinyAsrModels {
   /// English alias: same pack as [enRuUk].
   static const en = enRuUk;
 
+  /// French / German pack (`fr-de.tzf.gz`).
+  static const frDe = TinyAsrModel(
+    id: 'fr-de',
+    displayName: 'French, German',
+    languages: ['fr', 'de'],
+    preferredLanguage: 'de',
+    file: TinyAsrModelFile(
+      fileName: 'fr-de.tzf.gz',
+      sha256:
+          'bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226',
+      bytes: 32274593,
+    ),
+  );
+
+  /// German alias: same pack as [frDe].
+  static const de = frDe;
+
   /// Every official ASR pack published under `models/*.tzf.gz`.
   static const List<TinyAsrModel> asr = [
     TinyAsrModel(
@@ -222,17 +239,7 @@ class TinyAsrModels {
     ),
     enRuUk,
     fa,
-    TinyAsrModel(
-      id: 'fr-de',
-      displayName: 'French, German',
-      languages: ['fr', 'de'],
-      file: TinyAsrModelFile(
-        fileName: 'fr-de.tzf.gz',
-        sha256:
-            'bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226',
-        bytes: 32274593,
-      ),
-    ),
+    frDe,
     TinyAsrModel(
       id: 'gu-bn-pa-si-or-as',
       displayName: 'Gujarati, Bengali, Punjabi, Sinhala, Odia, Assamese',
@@ -526,7 +533,7 @@ class TinyAsrModels {
   /// Looks up a pack by id (`fa`, `en-ru-uk`, …).
   static TinyAsrModel? byId(String id) {
     for (final model in asr) {
-      if (model.id == id) {
+      if (model.id.toLowerCase() == id.trim().toLowerCase()) {
         return model;
       }
     }

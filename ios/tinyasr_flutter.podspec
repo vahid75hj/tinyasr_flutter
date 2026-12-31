@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'tinyasr_flutter'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0'
   s.summary          = 'Offline on-device speech recognition powered by Telegram TinyASR.'
   s.description      = <<-DESC
 Offline on-device speech recognition for Flutter, powered by Telegram TinyASR.

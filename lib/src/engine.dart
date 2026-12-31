@@ -1,13 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'exceptions.dart';
 import 'result.dart';
 import 'wav.dart';
-import 'worker.dart';
+import 'worker_interface.dart';
 
-/// Loaded TinyASR engine. Inference runs on a background isolate.
+/// Loaded TinyASR engine.
+///
+/// On Android, iOS, macOS, Windows, and Linux, inference runs on a background
+/// Dart isolate via FFI. On Web, inference runs inside a dedicated Web Worker
+/// via WebAssembly (`tinyasr.wasm`).
 class TinyAsrEngine {
   TinyAsrEngine._(
     this._worker,
@@ -16,7 +19,7 @@ class TinyAsrEngine {
     this.nativeVersion,
   );
 
-  final TinyAsrWorker _worker;
+  final TinyAsrWorkerBackend _worker;
 
   /// Language codes reported by the loaded `.tzf` model.
   final List<String> languages;
@@ -24,16 +27,27 @@ class TinyAsrEngine {
   /// Streaming chunk size in milliseconds (`tinyasr_chunk_ms`).
   final int chunkMs;
 
-  /// Native library version (`tinyasr_version`, currently 10).
+  /// Native/WASM library version (`tinyasr_version`, currently 10).
   final int nativeVersion;
+
+  /// Active backend name: `'ffi'` on native platforms, `'wasm'` on Web.
+  String get backendName => tinyAsrBackendName;
+
+  /// Whether [dispose] has been called on this engine.
+  bool get isDisposed => _disposed;
 
   bool _disposed = false;
   TinyAsrStream? _activeStream;
 
-  /// Loads models from local uncompressed paths.
+  /// Loads models from local paths (native) or browser cache keys / URLs (Web).
   ///
-  /// [asrPath] is a `.tzf` file, [vadPath] is `silero_vad.onnx`. Optional
-  /// [paraPath] enables paragraph breaks; [lidPath] enables tinylid.
+  /// [asrPath] is a `.tzf` file (or `tinyasr-idb://...` key returned by
+  /// `TinyAsrModelDownloader` on Web), [vadPath] is `silero_vad.onnx`.
+  /// Optional [paraPath] enables paragraph breaks; [lidPath] enables tinylid.
+  ///
+  /// On native platforms, [libraryPath] optionally overrides the dynamic
+  /// library path. On Web, [wasmUrl] optionally overrides the URL to
+  /// `tinyasr.wasm` (defaults to `'tinyasr.wasm'`).
   static Future<TinyAsrEngine> load({
     required String asrPath,
     required String vadPath,
@@ -41,8 +55,9 @@ class TinyAsrEngine {
     String? lidPath,
     int threads = 1,
     String? libraryPath,
+    String? wasmUrl,
   }) async {
-    final worker = await TinyAsrWorker.spawn();
+    final worker = await spawnTinyAsrWorker();
     try {
       final reply = await worker.request({
         'op': 'load',
@@ -52,12 +67,13 @@ class TinyAsrEngine {
         'lidPath': lidPath,
         'threads': threads,
         'libraryPath': libraryPath,
+        'wasmUrl': wasmUrl,
       });
       return TinyAsrEngine._(
         worker,
         (reply['languages'] as List).cast<String>(),
-        reply['chunkMs'] as int,
-        reply['version'] as int,
+        (reply['chunkMs'] as num).toInt(),
+        (reply['version'] as num).toInt(),
       );
     } catch (error) {
       await worker.close();
@@ -65,16 +81,52 @@ class TinyAsrEngine {
     }
   }
 
-  /// Transcribes a WAV or raw PCM file.
+  /// Loads models directly from uncompressed in-memory bytes.
+  ///
+  /// Works on all platforms (Android, iOS, macOS, Windows, Linux, and Web).
+  static Future<TinyAsrEngine> loadBytes({
+    required Uint8List asrBytes,
+    required Uint8List vadBytes,
+    Uint8List? paraBytes,
+    Uint8List? lidBytes,
+    int threads = 1,
+    String? libraryPath,
+    String? wasmUrl,
+  }) async {
+    final worker = await spawnTinyAsrWorker();
+    try {
+      final reply = await worker.request({
+        'op': 'loadBytes',
+        'asrBytes': asrBytes,
+        'vadBytes': vadBytes,
+        'paraBytes': paraBytes,
+        'lidBytes': lidBytes,
+        'threads': threads,
+        'libraryPath': libraryPath,
+        'wasmUrl': wasmUrl,
+      });
+      return TinyAsrEngine._(
+        worker,
+        (reply['languages'] as List).cast<String>(),
+        (reply['chunkMs'] as num).toInt(),
+        (reply['version'] as num).toInt(),
+      );
+    } catch (error) {
+      await worker.close();
+      rethrow;
+    }
+  }
+
+  /// Transcribes a WAV or raw PCM file on native platforms.
+  ///
+  /// On Web (where there is no local filesystem), use [transcribeWav] or
+  /// [transcribePcm] instead.
   Future<TinyAsrResult> transcribeFile(
     String path, {
     required String language,
     int beam = 0,
   }) async {
     _ensureAlive();
-    if (!File(path).existsSync()) {
-      throw TinyAsrException('Audio file not found: $path');
-    }
     final reply = await _worker.request({
       'op': 'transcribeFile',
       'path': path,
@@ -100,13 +152,21 @@ class TinyAsrEngine {
     return _resultFromReply(reply);
   }
 
-  /// Transcribes WAV bytes (16 kHz mono).
+  /// Transcribes WAV bytes.
+  ///
+  /// When [normalize] is `false` (default), the WAV must already be 16 kHz
+  /// mono. When [normalize] is `true`, multi-channel audio is downmixed to
+  /// mono and other sample rates are resampled to 16 kHz.
   Future<TinyAsrResult> transcribeWav(
     Uint8List wavBytes, {
     required String language,
     int beam = 0,
+    bool normalize = false,
   }) {
-    final pcm = TinyAsrWav.decode(wavBytes);
+    _ensureAlive();
+    final pcm = normalize
+        ? TinyAsrWav.decodeAndNormalize(wavBytes)
+        : TinyAsrWav.decode(wavBytes);
     return transcribePcm(pcm.samples, language: language, beam: beam);
   }
 
@@ -133,7 +193,7 @@ class TinyAsrEngine {
     return stream;
   }
 
-  /// Runs tinylid on 16 kHz mono PCM. Requires [lidPath] at load time.
+  /// Runs tinylid on 16 kHz mono PCM. Requires [lidPath] / [lidBytes] at load time.
   Future<TinyAsrLanguageGuess> detectLanguage(
     Float32List pcm, {
     List<String>? candidates,
@@ -150,7 +210,7 @@ class TinyAsrEngine {
     );
   }
 
-  /// Frees native models and stops the worker isolate.
+  /// Frees models and stops the background worker. Safe to call multiple times.
   Future<void> dispose() async {
     if (_disposed) {
       return;
@@ -173,7 +233,9 @@ class TinyAsrEngine {
       text: reply['text'] as String? ?? joinTinyAsrWords(words),
       words: words,
       language: reply['language'] as String? ?? '',
-      elapsed: Duration(milliseconds: reply['elapsedMs'] as int? ?? 0),
+      elapsed: Duration(
+        milliseconds: (reply['elapsedMs'] as num?)?.toInt() ?? 0,
+      ),
     );
   }
 
@@ -204,6 +266,9 @@ class TinyAsrStream {
   final List<TinyAsrWord> _committed = [];
   List<TinyAsrWord> _partial = [];
   bool _closed = false;
+
+  /// Whether this streaming session has been finished or disposed.
+  bool get isClosed => _closed;
 
   /// Raw C-API events (`commit`, `partial`, `replace`, `eou`).
   Stream<TinyAsrStreamEvent> get events => _events.stream;
@@ -242,7 +307,7 @@ class TinyAsrStream {
     );
   }
 
-  /// Drops the session without a final decode.
+  /// Drops the session without a final decode. Safe to call multiple times.
   Future<void> dispose() => _close(finishNative: false);
 
   void _onWorkerEvent(Map<String, dynamic> message) {
@@ -266,9 +331,11 @@ class TinyAsrStream {
           _committed.addAll(words);
           _partial = [];
         case TinyAsrReplaceEvent(:final words):
-          _committed
-            ..clear()
-            ..addAll(words);
+          if (words.isNotEmpty) {
+            final cut = words.first.start;
+            _committed.removeWhere((w) => w.start >= cut - 0.001);
+            _committed.addAll(words);
+          }
           _partial = [];
         case TinyAsrPartialEvent(:final words):
           _partial = words;
@@ -277,7 +344,7 @@ class TinyAsrStream {
           break;
       }
     }
-    if (!_partials.isClosed) {
+    if (parsed.isNotEmpty && !_partials.isClosed) {
       _partials.add(
         TinyAsrPartialResult(
           committed: joinTinyAsrWords(_committed),
@@ -295,26 +362,24 @@ class TinyAsrStream {
       return;
     }
     _closed = true;
-    await _subscription.cancel();
     if (_engine._activeStream == this) {
       _engine._activeStream = null;
     }
-    if (!_engine._disposed) {
+    if (!finishNative && !_engine._disposed) {
       try {
         await _engine._worker.request({'op': 'streamClose'});
-      } catch (_) {}
+      } catch (_) {
+        // Ignore if worker already closed.
+      }
     }
+    await _subscription.cancel();
     await _events.close();
     await _partials.close();
   }
 
   void _ensureOpen() {
-    if (_closed) {
+    if (_closed || _engine._disposed) {
       throw const TinyAsrException('TinyAsrStream is closed.');
     }
-    _engine._ensureAlive();
   }
 }
-
-/// Convenience alias matching the native library name.
-typedef TinyAsr = TinyAsrEngine;

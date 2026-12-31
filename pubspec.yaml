@@ -1,6 +1,6 @@
 name: tinyasr_flutter
-description: Offline on-device speech recognition for Flutter on Android and iOS, powered by Telegram TinyASR.
-version: 0.1.0
+description: Offline on-device speech recognition for Flutter on Android, iOS, macOS, Windows, Linux, and Web, powered by Telegram TinyASR.
+version: 0.2.0
 homepage: https://github.com/vahid75hj/tinyasr_flutter
 repository: https://github.com/vahid75hj/tinyasr_flutter
 issue_tracker: https://github.com/vahid75hj/tinyasr_flutter/issues
@@ -19,9 +19,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
   ffi: ^2.1.3
   path_provider: ^2.1.5
   crypto: ^3.0.6
+  web: ^1.1.0
 
 dev_dependencies:
   flutter_test:
@@ -36,3 +39,12 @@ flutter:
         ffiPlugin: true
       ios:
         ffiPlugin: true
+      macos:
+        ffiPlugin: true
+      linux:
+        ffiPlugin: true
+      windows:
+        ffiPlugin: true
+      web:
+        pluginClass: TinyAsrWebPlugin
+        fileName: src/web/tinyasr_web_plugin.dart

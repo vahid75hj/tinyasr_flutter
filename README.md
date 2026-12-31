@@ -1,201 +1,86 @@
 # tinyasr_flutter
 
-[![CI](https://github.com/vahid75hj/tinyasr_flutter/actions/workflows/ci.yml/badge.svg)](https://github.com/vahid75hj/tinyasr_flutter/actions/workflows/ci.yml)
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![pub package](https://img.shields.io/badge/pub-tinyasr__flutter-blue)](https://pub.dev/packages/tinyasr_flutter)
+Offline, on-device speech recognition for Flutter across **Android, iOS, macOS, Windows, Linux, and Web**, powered by [Telegram TinyASR](https://github.com/dkaraush/tinyasr) (quantized INT4 Zipformer + Silero VAD, ~30–38 MB per language pack covering 75 languages).
 
-Offline, on-device speech recognition for **Flutter on Android and iOS**, powered by Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) engine.
+## Platform Support
 
-TinyASR runs fully on the device: streaming recognition with partial results, a second-pass full-context decode, punctuation, capitalization, word timestamps, optional paragraph breaks, Silero VAD, and optional spoken language identification (`tinylid`). Models are quantized INT4 packs of about 30–38 MiB and are **downloaded on demand** — they are not bundled in this pub package.
+| Platform | Backend | Prebuilt Binary | Notes |
+| --- | --- | --- | --- |
+| **Android** | Dart FFI (background isolate) | `libtinyasr-{abi}.so` (arm64-v8a, armeabi-v7a, x86_64) | Auto-downloaded by Gradle with SHA-256 check |
+| **iOS** | Dart FFI (background isolate) | `TinyASR.xcframework.zip` | Auto-downloaded by CocoaPods with SHA-256 check |
+| **macOS** | Dart FFI (background isolate) | `TinyASR-macos.xcframework.zip` (universal arm64 + x86_64) | Auto-downloaded by CocoaPods with SHA-256 check |
+| **Linux** | Dart FFI (background isolate) | `libtinyasr-linux-{x86_64,aarch64}.so` | Auto-downloaded by CMake with SHA-256 check |
+| **Windows** | Dart FFI (background isolate) | `tinyasr-windows-x86_64.dll` | Auto-downloaded by CMake with SHA-256 check |
+| **Web** | WebAssembly SIMD128 (Web Worker) | `tinyasr.wasm` (~867 KB / ~300 KB gzipped) | Place `tinyasr.wasm` in your app's `web/` folder (or pass `wasmUrl`) |
 
-## Features
-
-- Flutter FFI plugin (`ffiPlugin`) for Android and iOS
-- High-level Dart API: `TinyAsrEngine.load`, file transcription, `startStream` / `feedPcm` / `finish`
-- Inference on a background isolate so the UI thread does not jank
-- Pure-Dart WAV / PCM helper with strict 16 kHz mono validation
-- Curated model catalog, including **Persian (`fa`)** and **English (`en`)**
-- Prebuilt native libraries from GitHub Releases (no Rust toolchain required for app developers)
-- Scripts and GitHub Actions to rebuild `libtinyasr.so` and `TinyASR.xcframework` from source
-
-## Installation
-
-```yaml
-dependencies:
-  tinyasr_flutter: ^0.1.0
-```
-
-Native libraries are fetched at build time from the matching GitHub Release (`v0.1.0`) and verified with SHA-256.
-
-### Android
-
-The plugin downloads `libtinyasr.so` for `arm64-v8a`, `armeabi-v7a`, and `x86_64`.
-
-Local override while developing:
-
-```bash
-export TINYASR_NATIVE_DIR=/path/to/jniLibs   # contains <abi>/libtinyasr.so
-# or
-./gradlew -PtinyasrNativeDir=/path/to/jniLibs
-```
-
-Add microphone / network permissions in the **app** manifest if you record or download models:
-
-```xml
-<uses-permission android:name="android.permission.INTERNET"/>
-<uses-permission android:name="android.permission.RECORD_AUDIO"/>
-```
-
-### iOS
-
-The podspec downloads `TinyASR.xcframework` (static library for device `aarch64-apple-ios` and simulator `aarch64-apple-ios-sim` / `x86_64-apple-ios`). Dart resolves symbols with `DynamicLibrary.process()`. `ios/Classes/tinyasr_flutter.c` references the C API so the static archive is not stripped.
-
-Local override:
-
-```bash
-export TINYASR_XCFRAMEWORK=/path/to/TinyASR.xcframework
-```
-
-Add to the app `Info.plist`:
-
-```xml
-<key>NSMicrophoneUsageDescription</key>
-<string>This app needs the microphone to transcribe speech offline.</string>
-```
-
-Minimums: Android `minSdk` 24, iOS 15.
-
-## Quick start
-
-### Download a model
+## Quick Start
 
 ```dart
+import 'dart:typed_data';
 import 'package:tinyasr_flutter/tinyasr_flutter.dart';
 
+// 1. Download (or reuse cached) model pack + Silero VAD.
+//    Works on mobile, desktop (filesystem) and Web (IndexedDB).
 final downloader = TinyAsrModelDownloader();
 final files = await downloader.ensure(
-  TinyAsrModels.fa, // or TinyAsrModels.en / TinyAsrModels.forLanguage('en')
-  paragraphModel: true,
-  onProgress: (p) => print('${p.stage} ${p.fileName} ${p.fraction}'),
+  TinyAsrModels.fa, // Also: TinyAsrModels.en, TinyAsrModels.de (fr-de), or any pack in TinyAsrModels.asr
+  onProgress: (p) => print('${p.stage}: ${p.fileName}'),
 );
-```
 
-Models are cached under the app support directory. Gzipped Hugging Face files (`*.tzf.gz`, `silero_vad.onnx.gz`, optional `tinypar.tpar.gz` and `tinylid.bin.gz`) are verified with SHA-256 and decompressed.
-
-### File transcription
-
-Audio must be **16 kHz mono**. WAV may be 16-bit PCM or 32-bit float. Other formats fail with a clear `TinyAsrAudioException`.
-
-```dart
+// 2. Load the engine off the UI thread (Isolate on native, Web Worker on Web).
 final engine = await TinyAsrEngine.load(
   asrPath: files.asrPath,
   vadPath: files.vadPath,
-  paraPath: files.paraPath,
 );
 
-final result = await engine.transcribeFile('/path/to/clip.wav', language: 'fa');
+// 3. Transcribe WAV bytes (with optional stereo downmix + resampling to 16 kHz).
+final result = await engine.transcribeWav(
+  wavBytes,
+  language: 'fa',
+  normalize: true,
+);
 print(result.text);
-for (final word in result.words) {
-  print('${word.text} ${word.start}-${word.end}');
-}
+
+// 4. Or stream live 16 kHz mono PCM from a microphone.
+final stream = await engine.startStream(language: 'fa');
+stream.partials.listen((p) => print(p.text));
+await stream.feedPcm16(pcm16Chunk);
+final finalResult = await stream.finish();
 
 await engine.dispose();
 ```
 
-Raw 16-bit PCM:
+You can also load models directly from in-memory bytes on any platform using `TinyAsrEngine.loadBytes(asrBytes: ..., vadBytes: ...)`.
 
-```dart
-final pcm = TinyAsrWav.pcm16LeToFloat32(pcm16leBytes);
-final result = await engine.transcribePcm(pcm, language: 'en');
-```
+## Web Setup
 
-### Streaming / live transcription
+On Web, `tinyasr_flutter` runs `tinyasr.wasm` inside a dedicated **Web Worker** using `package:web` and `dart:js_interop` so the Flutter UI never freezes. Models are fetched from Hugging Face, verified via SHA-256, decompressed with the browser's `DecompressionStream('gzip')`, and cached in **IndexedDB**.
 
-TinyASR v10 recognizes **exactly one language** per session. Pass a single code such as `fa` or `en`.
+1. Download `tinyasr.wasm` from the matching [GitHub Release](https://github.com/vahid75hj/tinyasr_flutter/releases) (or build it locally with `./scripts/build_native.sh wasm`).
+2. Copy it into your Flutter app's `web/tinyasr.wasm` (so it is served same-origin without CORS issues), **or** host it on a CORS-enabled CDN and pass `wasmUrl` to `TinyAsrEngine.load(..., wasmUrl: 'https://.../tinyasr.wasm')`.
 
-```dart
-final stream = await engine.startStream(language: 'fa');
-stream.partials.listen((partial) => print(partial.text));
+### Web Threading & Headers Note
 
-// Microphone callbacks typically deliver 16-bit PCM:
-await stream.feedPcm16(chunk);
+By default, `tinyasr.wasm` runs in **single-threaded WebAssembly SIMD128** mode. This works out-of-the-box on any static host (GitHub Pages, Netlify, Vercel, Firebase Hosting) **without** requiring `Cross-Origin-Opener-Policy` (COOP) / `Cross-Origin-Embedder-Policy` (COEP) headers. Multi-threaded WASM via `SharedArrayBuffer` is not enabled by default because COOP/COEP headers can break third-party embeds and are unavailable on many static hosts.
 
-final finalResult = await stream.finish(); // second-pass full-context decode
-print(finalResult.text);
-```
+## Desktop & Local Native Override
 
-## Models
+On Android, iOS, macOS, Linux, and Windows, the build scripts automatically download the matching prebuilt binary from GitHub Releases and verify its SHA-256 against `SHA256SUMS`.
 
-Official runtime files: [huggingface.co/TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`models/`).
-
-| Language | Pack | File |
-| --- | --- | --- |
-| Persian | `fa` | `fa.tzf.gz` |
-| English (default) | `en-ru-uk` | `en-ru-uk.tzf.gz` |
-| English / Spanish / Italian / Portuguese | `en-es-it-pt` | `en-es-it-pt.tzf.gz` |
-| Arabic | `ar` | `ar.tzf.gz` |
-| Chinese | `zh` | `zh.tzf.gz` |
-| Hindi / Marathi / Urdu | `hi-mr-ur` | `hi-mr-ur.tzf.gz` |
-| … | see `TinyAsrModels.asr` | 38 ASR packs |
-
-Shared files:
-
-- `silero_vad.onnx.gz` (required)
-- `tinypar.tpar.gz` (optional paragraphs)
-- `tinylid.bin.gz` (optional language ID)
-
-`TinyAsrModels.forLanguage('fa')` selects the dedicated Persian pack. `TinyAsrModels.forLanguage('en')` selects `en-ru-uk`, the pack used in the Hugging Face quick start.
-
-## Build native libraries from source
+To use a locally compiled binary instead (e.g. during development or offline builds):
 
 ```bash
-# Host (Linux/macOS) shared library for tests
-scripts/build_native.sh host
-
-# Android ABIs (NDK + cargo-ndk)
-scripts/build_native.sh android
-
-# iOS xcframework (macOS + Xcode)
-scripts/build_native.sh ios
+./scripts/build_native.sh linux   # or: macos, windows, wasm, android, ios
+TINYASR_NATIVE_DIR=./native-out/host flutter run -d linux
 ```
 
-The script clones [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) and builds with `--features c-api`. Upstream `Cargo.toml` emits a static library; Android/Linux/Dart tests request a `cdylib` so `DynamicLibrary.open` can load `libtinyasr.so`.
+* **macOS apps** with App Sandbox enabled need `com.apple.security.network.client` (for model downloads) and `com.apple.security.device.audio-input` + `NSMicrophoneUsageDescription` (for live mic streaming). See `example/macos/Runner/`.
 
-On a version tag `v*`, `.github/workflows/build-native.yml` cross-compiles Android on `ubuntu-latest` and iOS on `macos-latest`, then attaches:
+## Example Apps
 
-- `libtinyasr-arm64-v8a.so`
-- `libtinyasr-armeabi-v7a.so`
-- `libtinyasr-x86_64.so`
-- `TinyASR.xcframework.zip`
-- `SHA256SUMS`
-
-## Regenerating FFI bindings
-
-Headers in `src/tinyasr.h` and `src/tinylid.h` are copied from upstream. After updating them:
-
-```bash
-dart run ffigen --config ffigen.yaml
-```
-
-## Example
-
-```bash
-cd example
-flutter run
-```
-
-The example defaults to Persian and English, downloads the selected pack with a progress bar, records from the microphone or opens a WAV/PCM file, and shows live partial text plus the final punctuated transcript.
+* **Full Material 3 app** (`example/lib/main.dart`): Persian (RTL), English, German, and all 75 official languages, download progress, cache management/deletion, live microphone streaming, WAV file transcription, and real-time factor timing.
+* **Minimal example** (`example/lib/simple_main.dart`): Shortest possible usage (~80 lines). Run with `flutter run -t lib/simple_main.dart`.
 
 ## License
 
-This plugin is licensed under the **GNU General Public License v3.0** (see [LICENSE](LICENSE)), matching upstream TinyASR.
-
-If you distribute an application that ships this library or the TinyASR models, GPL-3.0 requires that you release the corresponding source of the app.
-
-## Attribution
-
-- Engine and C API: [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)
-- Models: [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (Telegram)
-- Voice activity detection: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT)
-
-This package is an independent Flutter FFI wrapper. It is not an official Telegram or TinyASR product.
+This package is licensed under **GPL-3.0** (matching the official Telegram TinyASR model weights). See [LICENSE](LICENSE).

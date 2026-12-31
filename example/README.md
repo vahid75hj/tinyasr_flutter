@@ -1,13 +1,22 @@
-# tinyasr_flutter example
+# tinyasr_flutter_example
 
-Android and iOS demo for offline TinyASR transcription.
+Demonstrates offline speech recognition with `tinyasr_flutter` on Android, iOS, macOS, Windows, Linux, and Web.
 
-1. Choose Persian (`fa`) or English (`en`).
-2. Download the model (progress bar).
-3. Record from the microphone or pick a 16 kHz mono WAV / PCM file.
-4. Watch live partial text, then the punctuated final transcript and elapsed time.
+## Entry Points
 
-Permissions:
+* **Full Material 3 demo** (`lib/main.dart`): Persian (RTL), English, German, and all 75 official TinyASR language packs, download progress, cache storage management, live microphone streaming, and WAV file transcription with real-time factor timing.
+* **Simple minimal demo** (`lib/simple_main.dart`): Shortest possible usage (~80 lines).
 
-- Android: `RECORD_AUDIO`, `INTERNET`
-- iOS: `NSMicrophoneUsageDescription`
+## Running
+
+```bash
+# Full example
+flutter run
+
+# Minimal simple example
+flutter run -t lib/simple_main.dart
+
+# Web (first copy or build tinyasr.wasm into web/tinyasr.wasm)
+../scripts/build_native.sh wasm
+flutter run -d chrome
+```

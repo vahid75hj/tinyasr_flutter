@@ -201,6 +201,166 @@ class TinyAsrWav {
     return bytes;
   }
 
+  /// Decodes a WAV file and normalizes it to 16 kHz mono float PCM.
+  ///
+  /// Unlike [decode], multi-channel audio is averaged to mono and sample rates
+  /// other than 16 kHz are linearly resampled to 16 kHz.
+  static TinyAsrPcm decodeAndNormalize(Uint8List bytes) {
+    if (bytes.length < 44) {
+      throw const TinyAsrAudioException(
+        'WAV file is too small to contain a RIFF header. '
+        'Provide a 16 kHz mono 16-bit PCM WAV, or raw 16-bit PCM.',
+      );
+    }
+    final data = ByteData.sublistView(bytes);
+    final riff = _ascii(bytes, 0, 4);
+    final wave = _ascii(bytes, 8, 4);
+    if (riff != 'RIFF' || wave != 'WAVE') {
+      throw TinyAsrAudioException(
+        'Not a WAV file (expected RIFF/WAVE, got "$riff"/"$wave"). '
+        'TinyASR accepts 16 kHz mono WAV or raw 16-bit little-endian PCM.',
+      );
+    }
+
+    var offset = 12;
+    int? audioFormat;
+    int? channels;
+    int? sampleRate;
+    int? bitsPerSample;
+    Uint8List? pcmBytes;
+
+    while (offset + 8 <= bytes.length) {
+      final chunkId = _ascii(bytes, offset, 4);
+      final chunkSize = data.getUint32(offset + 4, Endian.little);
+      final chunkData = offset + 8;
+      if (chunkData + chunkSize > bytes.length) {
+        throw TinyAsrAudioException(
+          'WAV chunk "$chunkId" is truncated '
+          '(needs $chunkSize bytes at offset $chunkData, file is ${bytes.length}).',
+        );
+      }
+      if (chunkId == 'fmt ') {
+        if (chunkSize < 16) {
+          throw const TinyAsrAudioException(
+            'WAV fmt chunk is smaller than 16 bytes.',
+          );
+        }
+        audioFormat = data.getUint16(chunkData, Endian.little);
+        channels = data.getUint16(chunkData + 2, Endian.little);
+        sampleRate = data.getUint32(chunkData + 4, Endian.little);
+        bitsPerSample = data.getUint16(chunkData + 14, Endian.little);
+      } else if (chunkId == 'data') {
+        pcmBytes = Uint8List.sublistView(
+          bytes,
+          chunkData,
+          chunkData + chunkSize,
+        );
+      }
+      offset = chunkData + chunkSize + (chunkSize.isOdd ? 1 : 0);
+    }
+
+    if (audioFormat == null ||
+        channels == null ||
+        sampleRate == null ||
+        bitsPerSample == null) {
+      throw const TinyAsrAudioException('WAV file is missing a fmt chunk.');
+    }
+    if (pcmBytes == null) {
+      throw const TinyAsrAudioException('WAV file is missing a data chunk.');
+    }
+    if (channels < 1) {
+      throw TinyAsrAudioException('Invalid channel count: $channels.');
+    }
+    if (sampleRate < 1) {
+      throw TinyAsrAudioException('Invalid sample rate: $sampleRate.');
+    }
+
+    Float32List samples;
+    if (audioFormat == 1 && bitsPerSample == 16) {
+      samples = pcm16LeToFloat32(pcmBytes);
+    } else if (audioFormat == 3 && bitsPerSample == 32) {
+      samples = float32LeToFloat32(pcmBytes);
+    } else {
+      throw TinyAsrAudioException(
+        'Unsupported WAV encoding: format=$audioFormat, bits=$bitsPerSample. '
+        'Use 16-bit PCM (format 1) or 32-bit IEEE float (format 3).',
+      );
+    }
+
+    if (channels > 1) {
+      samples = downmixToMono(samples, channels);
+    }
+    if (sampleRate != tinyAsrSampleRate) {
+      samples = resampleLinear(samples, sampleRate, tinyAsrSampleRate);
+    }
+
+    return TinyAsrPcm(
+      samples: samples,
+      sampleRate: tinyAsrSampleRate,
+      channels: 1,
+    );
+  }
+
+  /// Averages interleaved multi-channel PCM into a single mono channel.
+  static Float32List downmixToMono(Float32List interleaved, int channels) {
+    if (channels < 1) {
+      throw TinyAsrAudioException('Channel count must be >= 1, got $channels.');
+    }
+    if (channels == 1) {
+      return interleaved;
+    }
+    if (interleaved.length % channels != 0) {
+      throw TinyAsrAudioException(
+        'Interleaved sample count (${interleaved.length}) is not divisible by '
+        'channel count ($channels).',
+      );
+    }
+    final frames = interleaved.length ~/ channels;
+    final out = Float32List(frames);
+    for (var i = 0; i < frames; i++) {
+      var sum = 0.0;
+      final base = i * channels;
+      for (var c = 0; c < channels; c++) {
+        sum += interleaved[base + c];
+      }
+      out[i] = sum / channels;
+    }
+    return out;
+  }
+
+  /// Linearly resamples mono float PCM from [fromRate] Hz to [toRate] Hz.
+  static Float32List resampleLinear(
+    Float32List input,
+    int fromRate,
+    int toRate,
+  ) {
+    if (fromRate <= 0 || toRate <= 0) {
+      throw TinyAsrAudioException(
+        'Sample rates must be positive (from=$fromRate, to=$toRate).',
+      );
+    }
+    if (fromRate == toRate || input.isEmpty) {
+      return Float32List.fromList(input);
+    }
+    final outLen = (input.length * toRate / fromRate).round();
+    if (outLen <= 0) {
+      return Float32List(0);
+    }
+    final out = Float32List(outLen);
+    final ratio = fromRate / toRate;
+    for (var i = 0; i < outLen; i++) {
+      final pos = i * ratio;
+      final idx = pos.floor();
+      final frac = pos - idx;
+      if (idx + 1 < input.length) {
+        out[i] = input[idx] * (1.0 - frac) + input[idx + 1] * frac;
+      } else {
+        out[i] = input[input.length - 1];
+      }
+    }
+    return out;
+  }
+
   static String _ascii(Uint8List bytes, int offset, int length) {
     return String.fromCharCodes(bytes.sublist(offset, offset + length));
   }

@@ -20,23 +20,40 @@ migrate_working_dir/
 
 # Flutter/Dart/Pub related
 **/doc/api/
-.dart_tool/
-.flutter-plugins-dependencies
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
 .packages
-/build/
+**/build/
 /coverage/
 pubspec.lock
 **/local.properties
+**/ephemeral/
+**/Pods/
+**/GeneratedPluginRegistrant.*
+**/generated_plugin_registrant.*
+**/generated_plugins.cmake
 third_party/
+**/target/
 
-# Native prebuilts downloaded or built locally
+# Native prebuilts and WebAssembly downloaded or built locally
 android/src/main/jniLibs/**/*.so
 ios/Frameworks/
 ios/TinyASR.xcframework/
+macos/Frameworks/
+macos/TinyASR.xcframework/
+linux/prebuilt/
+windows/prebuilt/
 *.xcframework
+*.xcframework.zip
 native-out/
+**/*.wasm
+**/*.so
+**/*.dylib
+**/*.dll
+**/*.a
 
-# Local models used only for development / tests
+# Local models and test audio used only for development / tests
 models/
 *.tzf
 *.tzf.gz

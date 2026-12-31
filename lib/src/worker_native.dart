@@ -8,12 +8,19 @@ import 'package:ffi/ffi.dart';
 
 import 'bindings/tinyasr_bindings.dart';
 import 'exceptions.dart';
-import 'native_library.dart';
+import 'native_library_native.dart';
 import 'result.dart';
 import 'wav.dart';
+import 'worker_interface.dart';
+
+/// Name of the native FFI backend.
+String get tinyAsrBackendName => 'ffi';
+
+/// Spawns the native isolate worker.
+Future<TinyAsrWorkerBackend> spawnTinyAsrWorker() => TinyAsrWorker.spawn();
 
 /// Commands executed on the TinyASR worker isolate.
-class TinyAsrWorker {
+class TinyAsrWorker implements TinyAsrWorkerBackend {
   TinyAsrWorker._(this._commands, this._events, this._isolate);
 
   final SendPort _commands;
@@ -26,6 +33,7 @@ class TinyAsrWorker {
   bool _closed = false;
 
   /// Stream of unsolicited worker events (streaming partials).
+  @override
   Stream<Map<String, dynamic>> get streamEvents => _streamEvents.stream;
 
   /// Spawns the worker isolate and waits until it is ready.
@@ -58,6 +66,7 @@ class TinyAsrWorker {
     completer?.complete(map);
   }
 
+  @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> payload) {
     if (_closed) {
       throw const TinyAsrException('TinyASR engine is disposed.');
@@ -77,6 +86,7 @@ class TinyAsrWorker {
   }
 
   /// Stops the isolate after native resources are freed.
+  @override
   Future<void> close() async {
     if (_closed) {
       return;
@@ -114,6 +124,16 @@ void _workerMain(SendPort ready) {
         case 'load':
           runtime?.dispose();
           runtime = _NativeRuntime.load(map);
+          events?.send({
+            'id': id,
+            'ok': true,
+            'languages': runtime!.languages,
+            'chunkMs': runtime!.chunkMs,
+            'version': runtime!.version,
+          });
+        case 'loadBytes':
+          runtime?.dispose();
+          runtime = _NativeRuntime.loadBytes(map);
           events?.send({
             'id': id,
             'ok': true,
@@ -218,6 +238,120 @@ class _NativeRuntime implements Finalizable {
         )
         .cast(),
   );
+
+  static _NativeRuntime loadBytes(Map<String, dynamic> map) {
+    final library = openTinyAsrLibrary(
+      libraryPath: map['libraryPath'] as String?,
+    );
+    final bindings = TinyAsrBindings(library);
+    final asrBytes = map['asrBytes'] as Uint8List;
+    final vadBytes = map['vadBytes'] as Uint8List;
+    if (asrBytes.isEmpty) {
+      throw const TinyAsrException('Recognizer model bytes are empty.');
+    }
+    if (vadBytes.isEmpty) {
+      throw const TinyAsrException('VAD model bytes are empty.');
+    }
+
+    final err = calloc<Char>(512);
+    final asrPtr = calloc<Uint8>(asrBytes.length);
+    final vadPtr = calloc<Uint8>(vadBytes.length);
+    try {
+      asrPtr.asTypedList(asrBytes.length).setAll(0, asrBytes);
+      vadPtr.asTypedList(vadBytes.length).setAll(0, vadBytes);
+      final models = bindings.tinyasr_load(
+        asrPtr,
+        asrBytes.length,
+        vadPtr,
+        vadBytes.length,
+        err,
+        512,
+      );
+      if (models == nullptr) {
+        throw TinyAsrException(
+          'tinyasr_load failed: ${err.cast<Utf8>().toDartString()}',
+        );
+      }
+      final threads = map['threads'] as int? ?? 1;
+      if (threads > 1) {
+        bindings.tinyasr_set_threads(models, threads);
+      }
+      final paraBytes = map['paraBytes'] as Uint8List?;
+      if (paraBytes != null && paraBytes.isNotEmpty) {
+        final paraPtr = calloc<Uint8>(paraBytes.length);
+        try {
+          paraPtr.asTypedList(paraBytes.length).setAll(0, paraBytes);
+          final ok = bindings.tinyasr_set_para(
+            models,
+            paraPtr,
+            paraBytes.length,
+            err,
+            512,
+          );
+          if (ok != 0) {
+            bindings.tinyasr_free(models);
+            throw TinyAsrException(
+              'tinyasr_set_para failed: ${err.cast<Utf8>().toDartString()}',
+            );
+          }
+        } finally {
+          calloc.free(paraPtr);
+        }
+      }
+
+      Pointer<TinylidModel>? lid;
+      final lidBytes = map['lidBytes'] as Uint8List?;
+      if (lidBytes != null && lidBytes.isNotEmpty) {
+        final lidPtr = calloc<Uint8>(lidBytes.length);
+        try {
+          lidPtr.asTypedList(lidBytes.length).setAll(0, lidBytes);
+          lid = bindings.tinylid_load(lidPtr, lidBytes.length);
+          if (lid == nullptr) {
+            bindings.tinyasr_free(models);
+            throw const TinyAsrException('tinylid_load failed.');
+          }
+          if (threads > 1) {
+            bindings.tinylid_set_threads(lid, threads);
+          }
+          final vadRc = bindings.tinylid_set_vad(lid, vadPtr, vadBytes.length);
+          if (vadRc != 0) {
+            bindings.tinylid_free(lid);
+            bindings.tinyasr_free(models);
+            throw TinyAsrException('tinylid_set_vad failed (code $vadRc).');
+          }
+        } finally {
+          calloc.free(lidPtr);
+        }
+      }
+
+      final count = bindings.tinyasr_lang_count(models);
+      final languages = <String>[];
+      for (var i = 0; i < count; i++) {
+        final langPtr = bindings.tinyasr_lang(models, i);
+        if (langPtr != nullptr) {
+          languages.add(langPtr.cast<Utf8>().toDartString());
+        }
+      }
+      final runtime = _NativeRuntime(
+        library: library,
+        bindings: bindings,
+        models: models,
+        languages: languages,
+        chunkMs: bindings.tinyasr_chunk_ms(models),
+        version: bindings.tinyasr_version(),
+        lid: lid,
+      );
+      runtime._modelsFinalizer.attach(runtime, models.cast(), detach: runtime);
+      if (lid != null) {
+        runtime._lidFinalizer.attach(runtime, lid.cast(), detach: runtime);
+      }
+      return runtime;
+    } finally {
+      calloc.free(err);
+      calloc.free(asrPtr);
+      calloc.free(vadPtr);
+    }
+  }
 
   static _NativeRuntime load(Map<String, dynamic> map) {
     final library = openTinyAsrLibrary(

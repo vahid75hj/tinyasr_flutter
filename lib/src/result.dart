@@ -100,6 +100,9 @@ sealed class TinyAsrStreamEvent {
 
   /// Parses the JSON array returned by the C API.
   static List<TinyAsrStreamEvent> parseJson(String json) {
+    if (json.trim().isEmpty) {
+      return const [];
+    }
     final decoded = jsonDecode(json);
     if (decoded is! List) {
       return const [];
