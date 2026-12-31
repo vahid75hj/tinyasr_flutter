@@ -28,3 +28,24 @@ jobs:
       - name: Analyze example
         run: flutter analyze
         working-directory: example
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev
+      - name: Build libtinyasr.so
+        run: scripts/build_native.sh linux
+      - name: Build the example
+        run: flutter build linux --release
+        working-directory: example
+      - name: Check that the library is bundled
+        run: test -f example/build/linux/x64/release/bundle/lib/libtinyasr.so

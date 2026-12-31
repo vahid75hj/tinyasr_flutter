@@ -80,17 +80,8 @@ DynamicLibrary openTinyAsrLibrary({String? libraryPath}) {
 }
 
 List<String> _linuxCandidates() {
-  final cwd = Directory.current.path;
   final exeDir = File(Platform.resolvedExecutable).parent.path;
-  return [
-    '$exeDir/lib/libtinyasr.so',
-    '$exeDir/libtinyasr.so',
-    '$cwd/libtinyasr.so',
-    '$cwd/native-out/host/libtinyasr.so',
-    '$cwd/native-out/linux-x86_64/libtinyasr.so',
-    '$cwd/native-out/linux-aarch64/libtinyasr.so',
-    '/tmp/tinyasr/target/release/libtinyasr.so',
-  ];
+  return ['$exeDir/lib/libtinyasr.so', '$exeDir/libtinyasr.so'];
 }
 
 List<String> _macosCandidates() {
